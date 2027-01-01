@@ -1,0 +1,360 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#0f1720">
+<title>Mon rameur</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,sans-serif;background:#0f1720;color:#eef2f6;padding:12px 12px 70px}
+h2{font-size:1rem;margin:16px 0 8px;color:#9fb3c8}
+button,input,select{font:inherit;border-radius:10px;border:1px solid #334456;background:#1b2735;color:#eef2f6;padding:10px}
+button{cursor:pointer}
+.primary{background:#2477d4;border-color:#2477d4}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px}
+.grid button{text-align:left;min-height:56px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:6px 0}
+input[type=number]{width:90px}
+nav{position:fixed;left:0;right:0;bottom:0;display:flex;background:#0b1118;padding:6px;gap:6px}
+nav button{flex:1}
+nav button.on{border-color:#2477d4;color:#6db4ff}
+.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
+.stat{background:#1b2735;border-radius:10px;padding:8px;text-align:center}
+.stat b{display:block;font-size:1.6rem;font-variant-numeric:tabular-nums}
+.stat span{font-size:.75rem;color:#9fb3c8}
+#phase{font-size:1.2rem;text-align:center;margin:6px 0}
+canvas{width:100%;height:240px;background:#131d29;border-radius:10px}
+section{display:none}section.on{display:block}
+.card{background:#1b2735;border-radius:10px;padding:10px;margin-bottom:8px}
+small{color:#9fb3c8}
+@media (min-width:700px){
+body{font-size:19px;padding:20px 24px 90px}
+.grid{grid-template-columns:repeat(3,1fr)}
+.stat b{font-size:2.8rem}
+canvas{height:380px}
+}
+</style>
+</head>
+<body>
+
+<section id="s-list" class="on">
+  <div class="row">
+    <button id="btn-ble" class="primary">Connecter le rameur</button>
+    <button id="btn-demo">Mode démo</button>
+    <small id="status">Non connecté</small>
+  </div>
+  <h2>Cible</h2>
+  <div class="row">
+    <input id="target" type="number" min="30" max="500" step="5" inputmode="numeric"> watts
+    <small id="target-pace"></small>
+  </div>
+  <div class="row">Marge
+    <select id="margin"><option value="5">± 5 %</option><option value="10">± 10 %</option><option value="15">± 15 %</option></select>
+  </div>
+  <h2>Séances</h2>
+  <div class="grid" id="presets"></div>
+  <h2>Ma séance</h2>
+  <div class="card">
+    <div class="row">
+      <select id="c-type"><option value="d">Distance (m)</option><option value="t">Durée (min)</option><option value="c">Calories</option></select>
+      <input id="c-val" type="number" value="500" min="1">
+    </div>
+    <div class="row">Repos (s) <input id="c-rest" type="number" value="60" min="0"> Répétitions <input id="c-n" type="number" value="1" min="1" max="50"></div>
+    <div class="row">
+      <button id="c-add">Ajouter un bloc différent</button>
+      <button id="c-go" class="primary">Démarrer</button>
+    </div>
+    <small id="c-blocks"></small>
+  </div>
+</section>
+
+<section id="s-row">
+  <div id="phase">Choisissez une séance</div>
+  <div class="stats">
+    <div class="stat"><b id="v-power">0</b><span>watts</span></div>
+    <div class="stat"><b id="v-pace">–</b><span>allure /500 m</span></div>
+    <div class="stat"><b id="v-spm">0</b><span>coups/min</span></div>
+    <div class="stat"><b id="v-time">0:00</b><span>temps</span></div>
+    <div class="stat"><b id="v-dist">0</b><span>mètres</span></div>
+    <div class="stat"><b id="v-reg">–</b><span>régularité</span></div>
+  </div>
+  <h2>Puissance coup par coup</h2>
+  <canvas id="bars"></canvas>
+  <h2 id="boat-title">Bateau lièvre</h2>
+  <canvas id="boat" style="height:80px"></canvas>
+  <div class="row"><button id="btn-stop">Terminer et enregistrer</button></div>
+</section>
+
+<section id="s-hist"><h2>Mes séances</h2><div id="history"></div></section>
+
+<section id="s-force">
+  <h2>Courbe de force</h2>
+  <div class="card">Cet écran attend le capteur de force à placer entre la sangle et la poignée. La puissance envoyée par le rameur ne permet pas de tracer la courbe d'un coup de rame.</div>
+</section>
+
+<nav>
+  <button data-s="list" class="on">Séances</button>
+  <button data-s="row">Ramer</button>
+  <button data-s="hist">Historique</button>
+  <button data-s="force">Force</button>
+</nav>
+
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const store={get(k,d){try{const v=JSON.parse(localStorage.getItem(k));return v===null?d:v}catch(e){return d}},
+             set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}};
+const blk=(type,val,rest=0)=>({type,val,rest});
+const PRESETS=[
+  {name:'Ramer librement',blocks:[blk('free',0)]},
+  {name:'2 000 m',blocks:[blk('d',2000)]},
+  {name:'5 000 m',blocks:[blk('d',5000)]},
+  {name:'10 000 m',blocks:[blk('d',10000)]},
+  {name:'30 minutes',blocks:[blk('t',1800)]},
+  {name:'500 m / 1 min repos (en boucle)',blocks:[blk('d',500,60)],loop:true},
+  {name:'30 s / 30 s (en boucle)',blocks:[blk('t',30,30)],loop:true},
+  {name:'Pyramide 1-2-3-4-3-2-1 min',blocks:[1,2,3,4,3,2,1].map(m=>blk('t',m*60,60))},
+  {name:'2000-1500-1000-500 m',blocks:[2000,1500,1000,500].map(d=>blk('d',d,180))},
+  {name:'9 × 1 min 40 / 20 s',blocks:Array.from({length:9},()=>blk('t',100,20))},
+  {name:'Marathon',blocks:[blk('d',42195)]}
+];
+
+/* physique Concept2 : watts <-> allure */
+const paceFromWatts=w=>w>0?500*Math.cbrt(2.8/w):0;   // secondes aux 500 m
+const speedFromWatts=w=>w>0?Math.cbrt(w/2.8):0;      // m/s
+const fmt=s=>{s=Math.max(0,Math.round(s));const h=Math.floor(s/3600),m=Math.floor(s%3600/60),x=String(s%60).padStart(2,'0');
+  return h?`${h}:${String(m).padStart(2,'0')}:${x}`:`${m}:${x}`};
+
+let data={power:0,spm:0,strokes:null,dist:null,kcal:null,at:0};
+let S=null,connected=false,demo=false,demoT=0,lock=null;
+
+/* réglages */
+$('target').value=store.get('target',120);
+$('margin').value=store.get('margin',10);
+function showPace(){$('target-pace').textContent='soit '+fmt(paceFromWatts(+$('target').value))+' aux 500 m'}
+$('target').oninput=()=>{store.set('target',+$('target').value);showPace()};
+$('margin').onchange=()=>store.set('margin',+$('margin').value);
+showPace();
+
+function show(n){
+  document.querySelectorAll('section').forEach(s=>s.classList.toggle('on',s.id==='s-'+n));
+  document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.s===n));
+  if(n==='hist')renderHistory();
+  if(n==='row')draw();
+}
+document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>show(b.dataset.s));
+
+PRESETS.forEach(p=>{const b=document.createElement('button');b.textContent=p.name;b.onclick=()=>start(p);$('presets').appendChild(b)});
+
+/* séance personnalisée */
+let custom=[];
+function formBlocks(){
+  const type=$('c-type').value,v=+$('c-val').value,rest=Math.max(0,+$('c-rest').value),n=Math.min(50,Math.max(1,+$('c-n').value|0));
+  if(!(v>0))return[];
+  return Array.from({length:n},()=>blk(type,type==='t'?v*60:v,rest));
+}
+const label=b=>b.type==='d'?b.val+' m':b.type==='t'?fmt(b.val):b.val+' cal';
+$('c-add').onclick=()=>{custom=custom.concat(formBlocks()).slice(0,50);$('c-blocks').textContent=custom.map(label).join(' · ')};
+$('c-go').onclick=()=>{const blocks=custom.length?custom:formBlocks();if(!blocks.length)return;
+  start({name:'Ma séance ('+blocks.length+' bloc'+(blocks.length>1?'s':'')+')',blocks});custom=[];$('c-blocks').textContent=''};
+
+/* déroulement */
+function start(workout,ghost){
+  if(S&&S.started&&!S.done)finish();
+  S={w:workout,ghost:ghost||null,i:0,rep:1,rest:0,started:false,done:false,pt:0,pd:0,pc:0,
+     t:0,d:0,c:0,work:0,strokes:[],trace:[[0,0]],target:ghost?ghost.target:+$('target').value,
+     lastStrokes:data.strokes,lastDist:data.dist,lastKcal:data.kcal,lastStrokeAt:0};
+  $('boat-title').textContent=ghost?'Contre ma séance précédente':'Bateau lièvre';
+  show('row');
+  if(navigator.wakeLock)navigator.wakeLock.request('screen').then(l=>lock=l).catch(()=>{});
+  render();
+}
+
+function addStroke(){
+  if(!S||S.done||S.rest>0||data.power<=0)return;
+  S.started=true;
+  S.strokes.push(Math.round(data.power));
+}
+
+let last=performance.now();
+setInterval(()=>{
+  const now=performance.now(),dt=(now-last)/1000;last=now;
+  if(demo)simulate(dt);
+  if(!S||S.done){render();return}
+  const fresh=now-data.at<4000;
+  const power=fresh?data.power:0;
+  // écarts envoyés par le rameur depuis le dernier passage
+  let dd=null,dc=null;
+  if(data.dist!==null){dd=S.lastDist===null?0:Math.max(0,data.dist-S.lastDist);S.lastDist=data.dist}
+  if(data.kcal!==null){dc=S.lastKcal===null?0:Math.max(0,data.kcal-S.lastKcal);S.lastKcal=data.kcal}
+  if(!S.started){render();return}
+  if(S.rest>0){
+    S.rest-=dt;
+    if(S.rest<=0){S.rest=0;next()}
+    render();return;
+  }
+  const d=dd!==null?dd:speedFromWatts(power)*dt;
+  const c=dc!==null?dc:(power>0?(power*3.44+300)/3600*dt:0);
+  S.t+=dt;S.d+=d;S.c+=c;S.work+=dt;S.pt+=dt;S.pd+=d;S.pc+=c;
+  S.trace.push([+S.t.toFixed(1),+S.d.toFixed(1)]);
+  const b=S.w.blocks[S.i];
+  const done=b.type==='d'?S.pd>=b.val:b.type==='t'?S.pt>=b.val:b.type==='c'?S.pc>=b.val:false;
+  if(done){
+    const lastBlock=S.i===S.w.blocks.length-1&&!S.w.loop;
+    if(lastBlock)finish();
+    else if(b.rest>0)S.rest=b.rest;
+    else next();
+  }
+  render();
+},250);
+
+function next(){S.rep++;S.i=(S.i+1)%S.w.blocks.length;S.pt=S.pd=S.pc=0}
+
+function regularity(strokes,target){
+  if(!strokes.length)return null;
+  const m=+$('margin').value/100;
+  return Math.round(100*strokes.filter(p=>Math.abs(p-target)<=target*m).length/strokes.length);
+}
+
+function finish(){
+  if(!S||S.done)return;
+  S.done=true;
+  if(lock){lock.release().catch(()=>{});lock=null}
+  if(demo||(S.work<60&&S.d<100))return;
+  const h=store.get('history',[]);
+  // on garde un point toutes les 2 secondes environ
+  const trace=S.trace.filter((p,i)=>i%8===0||i===S.trace.length-1);
+  h.unshift({date:Date.now(),w:S.w,target:S.target,time:S.t,dist:S.d,reg:regularity(S.strokes,S.target),
+    avg:S.strokes.length?Math.round(S.strokes.reduce((a,b)=>a+b,0)/S.strokes.length):0,trace});
+  store.set('history',h.slice(0,100));
+}
+$('btn-stop').onclick=()=>{finish();render()};
+
+function renderHistory(){
+  const h=store.get('history',[]),box=$('history');box.textContent='';
+  if(!h.length){box.textContent='Aucune séance enregistrée (le mode démo n\'enregistre rien).';return}
+  h.forEach(r=>{
+    const c=document.createElement('div');c.className='card';
+    const t=document.createElement('div');
+    t.textContent=`${new Date(r.date).toLocaleDateString('fr-FR')} · ${r.w.name} · ${fmt(r.time)} · ${Math.round(r.dist)} m · ${r.avg} W · régularité ${r.reg===null?'–':r.reg} %`;
+    const b=document.createElement('button');b.textContent='Refaire contre cette séance';b.onclick=()=>start(r.w,r);
+    c.append(t,b);box.appendChild(c);
+  });
+}
+
+function ghostDistance(t){
+  if(!S.ghost)return speedFromWatts(S.target)*t;
+  const tr=S.ghost.trace;
+  for(let i=1;i<tr.length;i++)if(tr[i][0]>=t){
+    const[a,b]=[tr[i-1],tr[i]];return a[1]+(b[1]-a[1])*(t-a[0])/((b[0]-a[0])||1)}
+  return tr[tr.length-1][1];
+}
+
+function render(){
+  const fresh=performance.now()-data.at<4000,p=fresh?data.power:0;
+  $('v-power').textContent=Math.round(p);
+  $('v-pace').textContent=p>0?fmt(paceFromWatts(p)):'–';
+  $('v-spm').textContent=fresh?Math.round(data.spm):0;
+  if(!S){return}
+  const b=S.w.blocks[S.i];
+  $('v-time').textContent=fmt(S.t);
+  $('v-dist').textContent=Math.round(S.d);
+  const r=regularity(S.strokes,S.target);$('v-reg').textContent=r===null?'–':r+' %';
+  let txt;
+  if(S.done)txt='Séance terminée';
+  else if(S.rest>0)txt='Repos '+fmt(Math.ceil(S.rest));
+  else if(!S.started)txt=S.w.name+' · donnez le premier coup';
+  else{
+    const left=b.type==='d'?Math.max(0,Math.round(b.val-S.pd))+' m':b.type==='t'?fmt(Math.ceil(b.val-S.pt)):b.type==='c'?Math.max(0,Math.round(b.val-S.pc))+' cal':'';
+    const n=S.w.loop?` · n° ${S.rep}`:S.w.blocks.length>1?` · bloc ${S.i+1}/${S.w.blocks.length}`:'';
+    txt=S.w.name+(left?' · reste '+left:'')+n;
+  }
+  $('phase').textContent=txt;
+  draw();
+}
+
+function ctx(id){
+  const c=$(id),r=devicePixelRatio||1,w=c.clientWidth,h=c.clientHeight;
+  if(!w)return null;
+  c.width=w*r;c.height=h*r;const g=c.getContext('2d');g.scale(r,r);return{g,w,h};
+}
+function draw(){
+  if(!S)return;
+  const m=+$('margin').value/100,T=S.target;
+  let k=ctx('bars');
+  if(k){
+    const{g,w,h}=k,shown=S.strokes.slice(-30),max=Math.max(T*1.6,...shown,1),y=v=>h-v/max*(h-10);
+    g.fillStyle='rgba(46,194,126,.18)';g.fillRect(0,y(T*(1+m)),w,y(T*(1-m))-y(T*(1+m)));
+    const bw=w/30;
+    shown.forEach((p,i)=>{g.fillStyle=p>T*(1+m)?'#e5534b':p<T*(1-m)?'#e0a030':'#2ec27e';g.fillRect(i*bw+1,y(p),bw-2,h-y(p))});
+    g.strokeStyle='#fff';g.setLineDash([6,4]);g.beginPath();g.moveTo(0,y(T));g.lineTo(w,y(T));g.stroke();
+    g.fillStyle='#fff';g.font='12px system-ui';g.fillText(T+' W',4,y(T)-4);
+  }
+  k=ctx('boat');
+  if(k){
+    const{g,w,h}=k,gd=ghostDistance(S.t),gap=S.d-gd;
+    const x=v=>Math.min(w-30,Math.max(10,w/2+v*w/100)); // écran = 100 m
+    g.font='22px system-ui';
+    g.fillStyle='#eef2f6';g.fillText('🚣',x(gap/2),30);
+    g.globalAlpha=.5;g.fillText('🚣',x(-gap/2),62);g.globalAlpha=1;
+    g.font='13px system-ui';
+    g.fillStyle=gap>=0?'#2ec27e':'#e0a030';
+    g.fillText(`${gap>=0?'+':'−'}${Math.abs(gap).toFixed(0)} m`,8,h-6);
+    g.fillStyle='#9fb3c8';g.fillText('vous (haut) / lièvre (bas)',w-160,h-6);
+  }
+}
+
+/* Bluetooth FTMS : service 0x1826, Rower Data 0x2AD1 */
+function parseRower(v){
+  const f=v.getUint16(0,true);let o=2;
+  const has=b=>f&(1<<b),u8=()=>v.getUint8(o++),u16=()=>{const x=v.getUint16(o,true);o+=2;return x};
+  let newStrokes=null,power=null;
+  if(!has(0)){data.spm=u8()/2;newStrokes=u16()}
+  if(has(1))o+=1;
+  if(has(2)){data.dist=v.getUint16(o,true)+v.getUint8(o+2)*65536;o+=3}
+  if(has(3))o+=2;
+  if(has(4))o+=2;
+  if(has(5)){power=v.getInt16(o,true);o+=2}
+  if(has(6))o+=2;
+  if(has(7))o+=2;
+  if(has(8)){const kc=u16();if(kc!==0xFFFF)data.kcal=kc;o+=3}
+  if(power!==null){data.power=power;data.at=performance.now()}
+  if(newStrokes!==null){
+    if(data.strokes!==null&&newStrokes>data.strokes)addStroke();
+    data.strokes=newStrokes;
+  }else if(power>0&&data.strokes===null&&S&&performance.now()-S.lastStrokeAt>2400){
+    S.lastStrokeAt=performance.now();addStroke(); // rameur sans compteur de coups
+  }
+}
+
+async function connect(device){
+  $('status').textContent='Connexion…';
+  const server=await device.gatt.connect();
+  const svc=await server.getPrimaryService(0x1826);
+  const ch=await svc.getCharacteristic(0x2AD1);
+  ch.addEventListener('characteristicvaluechanged',e=>parseRower(e.target.value));
+  await ch.startNotifications();
+  connected=true;$('status').textContent='Connecté : '+(device.name||'rameur');
+}
+$('btn-ble').onclick=async()=>{
+  if(!navigator.bluetooth){$('status').textContent='Sur iPad, ouvrez cette page dans Bluefy. Ailleurs, dans Chrome ou Edge (adresse en https).';return}
+  try{
+    demo=false;
+    const device=await navigator.bluetooth.requestDevice({filters:[{services:[0x1826]}]});
+    device.addEventListener('gattserverdisconnected',()=>{connected=false;$('status').textContent='Connexion perdue, reconnectez le rameur.'});
+    await connect(device);
+  }catch(e){$('status').textContent='Connexion impossible : '+e.message}
+};
+$('btn-demo').onclick=()=>{demo=!demo;data={power:0,spm:0,strokes:null,dist:null,kcal:null,at:0};
+  $('status').textContent=demo?'Mode démo actif':'Non connecté'};
+function simulate(dt){
+  demoT+=dt;
+  if(demoT<2.4)return;
+  demoT=0;
+  data.power=Math.round(+$('target').value*(0.82+Math.random()*0.36));data.spm=25;data.at=performance.now();
+  addStroke();
+}
+</script>
+</body>
+</html>
